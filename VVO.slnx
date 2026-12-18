@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/VVO.Core/VVO.Core.csproj" />
+  <Project Path="tools/VVO.Render/VVO.Render.csproj" />
+  <Project Path="tests/VVO.Checks/VVO.Checks.csproj" />
+</Solution>

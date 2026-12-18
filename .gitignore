@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+.local/
+artifacts/
+Unity/VVO.Unity/[Ll]ibrary/
+Unity/VVO.Unity/[Tt]emp/
+Unity/VVO.Unity/[Ll]ogs/
+Unity/VVO.Unity/[Uu]ser[Ss]ettings/
+Unity/VVO.Unity/[Bb]uild*/
+Unity/VVO.Unity/.vs/
+Unity/VVO.Unity/*.csproj
+Unity/VVO.Unity/*.sln*
+Unity/VVO.Unity/Assets/Plugins/VVO.Core.dll
+Unity/VVO.Unity/Assets/Plugins/VVO.Core.pdb
