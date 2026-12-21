@@ -242,3 +242,133 @@ filteredTubeSettings.Acoustics.LipMemory = 1;
 Reject(() => AhVoice.Render(filteredTubeSettings), "reject invalid lip memory");
 Reject(() => AhVoice.Render(new AhSettings { Acoustics = new TractAcoustics() }), "reject acoustics on legacy model");
 Console.WriteLine("All tract acoustics checks passed.");
+
+double MeasureFoldRate(double pressure, double stiffness, int steps)
+{
+    var folds = new TwoMassFolds(stiffness, steps);
+    double last = 0;
+    var starts = new List<int>();
+    for (int i = 0; i < 72000; i++)
+    {
+        double flow = folds.Next(pressure);
+        if (!double.IsFinite(flow) || flow < 0 || flow > 0.01) throw new Exception("Invalid raw flow");
+        if (i >= 24000 && last == 0 && flow > 0) starts.Add(i);
+        last = flow;
+    }
+    double amplitude = 0;
+    for (int i = 0; i < 12000; i++)
+    {
+        folds.Next(0);
+        if (i >= 11000) amplitude = Math.Max(amplitude, Math.Abs(folds.LowerGap - 0.00018) + Math.Abs(folds.UpperGap - 0.00014));
+    }
+    Check(amplitude < 1e-9, $"folds relax after pressure removal ({pressure}, {stiffness}, {steps})");
+    return starts.Count < 2 ? 0 : 48000.0 * (starts.Count - 1) / (starts[^1] - starts[0]);
+}
+double baseRate = MeasureFoldRate(800, 1, 4);
+Check(baseRate > 90 && baseRate < 200, "sustained reopening under constant pressure from rest");
+Check(MeasureFoldRate(800, 1.4, 4) > baseRate * 1.05, "stiffness changes emergent rate");
+Check(Math.Abs(MeasureFoldRate(800, 1, 8) - baseRate) < 1, "rate converges with smaller integration step");
+Check(MeasureFoldRate(100, 1, 4) == 0, "low drive has no repeated closure");
+Check(TwoMassVoice.Render(0, 1).Dry.All(x => x == 0), "no drive gives silence");
+var mechanical = TwoMassVoice.Render(800, 1);
+Check(mechanical.Dry.All(x => float.IsFinite(x) && Math.Abs(x) <= 0.160001) &&
+    mechanical.Dry.Max(Math.Abs) > 0.01 && mechanical.Dry.TakeLast(2400).Max(Math.Abs) < 1e-6, "bounded voice and tail");
+Check(mechanical.Dry.SequenceEqual(TwoMassVoice.Render(800, 1).Dry), "two-mass repeatability");
+Reject(() => new TwoMassFolds(double.NaN), "reject invalid stiffness");
+Reject(() => new TwoMassFolds().Next(-1), "reject negative breath pressure");
+
+double expiredMl = 0, peakPa = 0, endPushPa = 0, previousMl = FirstCry.ReserveMl;
+bool balanced = true;
+var eventsV6 = new List<int>();
+double lastMlPerSec = 0;
+var cry = FirstCry.Render(1, true, (i, pressure, remaining, flow) =>
+{
+    balanced &= remaining >= 0 && remaining <= previousMl && flow >= 0 &&
+        Math.Abs(remaining + expiredMl - FirstCry.ReserveMl) < 1e-8;
+    previousMl = remaining;
+    expiredMl += flow / AhSettings.SampleRate;
+    peakPa = Math.Max(peakPa, pressure);
+    if (i == AhSettings.SampleRate) endPushPa = pressure;
+    if (i > 0 && lastMlPerSec == 0 && flow > 0) eventsV6.Add(i);
+    lastMlPerSec = flow;
+});
+Check(balanced && expiredMl > 0 && expiredMl <= FirstCry.ReserveMl, "finite breath conserves air");
+Check(endPushPa > 0 && endPushPa < peakPa * 0.8, "flow unloads reservoir during effort");
+Check(eventsV6.Count > 300 && eventsV6[^1] < 1.6 * AhSettings.SampleRate, "small folds start and stop");
+var longCry = FirstCry.Render(1, false);
+Check(cry.Source.SequenceEqual(longCry.Source) && !cry.Dry.SequenceEqual(longCry.Dry), "tract comparison isolates resonance");
+Check(FirstCry.Render(0).Dry.All(x => x == 0), "zero effort is silent");
+double strongMl = 0;
+var strongCry = FirstCry.Render(1.45, true, (_, _, _, flow) => strongMl += flow / AhSettings.SampleRate);
+Check(strongMl > expiredMl && strongMl <= FirstCry.ReserveMl, "stronger effort expels more air");
+Check(new[] { cry, longCry, strongCry }.All(a => a.Dry.Length == 96000 &&
+    a.Dry.All(x => float.IsFinite(x) && Math.Abs(x) <= 0.130001) &&
+    a.Dry.Max(Math.Abs) > 0.01 && a.Dry.TakeLast(2400).Max(Math.Abs) < 1e-6), "cry amplitude and release");
+Reject(() => FirstCry.Render(double.NaN), "reject nonfinite effort");
+Reject(() => FirstCry.Render(1.61), "reject excessive effort");
+
+double maxLip = 0, finalLip = 0, maxJawLag = 0;
+int maxLipAt = 0;
+bool validMotion = true;
+var movingMouth = FirstCry.RenderMouth(1.45, MouthMode.Moving, (i, p, j, t, a) =>
+{
+    validMotion &= j >= 0 && j <= 1 && t >= 0 && t <= 1 && a >= 0.16 && a <= 1.401;
+    if (a > maxLip) { maxLip = a; maxLipAt = i; }
+    maxJawLag = Math.Max(maxJawLag, j - t);
+    finalLip = a;
+});
+var wallMouth = FirstCry.RenderMouth(1.45, MouthMode.MovingWithWall);
+var restMouth = FirstCry.RenderMouth(1.45, MouthMode.Rest);
+var openMouth = FirstCry.RenderMouth(1.45, MouthMode.Open);
+var mouths = new[] { restMouth, openMouth, movingMouth, wallMouth };
+Check(validMotion && maxLip > 1.3 && finalLip < 0.161, "mouth opens and returns to rest");
+Check(maxLipAt > 4800 && maxLipAt < 24000 && maxJawLag > 0.1, "delayed lip and tongue response");
+Check(mouths.All(m => strongCry.Source.SequenceEqual(m.Source)), "mouth variants preserve V6 strong drive");
+Check(mouths.All(m => m.Dry.All(x => float.IsFinite(x) && Math.Abs(x) <= 0.130001) &&
+    m.Dry.Max(Math.Abs) > 0.01 && m.Dry.TakeLast(2400).Max(Math.Abs) < 1e-6), "mouth signals bounded and settle");
+Check(!restMouth.Dry.SequenceEqual(openMouth.Dry) && !movingMouth.Dry.SequenceEqual(openMouth.Dry), "geometry affects output");
+Check(!wallMouth.Dry.SequenceEqual(movingMouth.Dry), "elastic wall alters output");
+Check(FirstCry.RenderMouth(0, MouthMode.MovingWithWall).Dry.All(x => x == 0), "silent wall at rest");
+Check(FirstCry.RenderMouth(1.6, MouthMode.MovingWithWall).Dry.All(float.IsFinite), "wall stable at maximum effort");
+Reject(() => FirstCry.RenderMouth(1, (MouthMode)99), "reject unknown mouth mode");
+
+foreach (bool varying in new[] { false, true })
+{
+    const int rateV8 = AhSettings.SampleRate;
+    const double volume = CryBreathing.MlPerKg * 3.2;
+    double balance = volume, firstVolume = 0, peakPressure = 0, minStiff = 2, maxStiff = 0;
+    bool conserved = true;
+    int refills = 0;
+    var breaths = FirstCry.RenderBreaths(varying, observe: s =>
+    {
+        bool outward = s.Index % CryBreathing.Cycle < CryBreathing.Exhale;
+        balance -= s.FlowMlPerSec / rateV8;
+        conserved &= Math.Abs(balance - s.AvailableMl) < 1e-8 && s.AvailableMl >= 0 &&
+            s.AvailableMl <= volume && (outward ? s.FlowMlPerSec >= 0 : s.FlowMlPerSec <= 0 && s.PressurePa == 0);
+        if (s.Index < CryBreathing.Exhale) firstVolume += s.FlowMlPerSec / rateV8;
+        if ((s.Index + 1) % CryBreathing.Cycle == 0 && Math.Abs(s.AvailableMl - volume) < 1e-8) refills++;
+        peakPressure = Math.Max(peakPressure, s.PressurePa);
+        minStiff = Math.Min(minStiff, s.Stiffness);
+        maxStiff = Math.Max(maxStiff, s.Stiffness);
+    });
+    string tag = varying ? "variable tension" : "release";
+    Check(conserved && refills == 3 && firstVolume > volume * 0.7 && firstVolume < volume, tag + " volume balance");
+    Check(peakPressure > 1500 && peakPressure <= 1800 && (varying ? maxStiff - minStiff > 0.3 : maxStiff == minStiff),
+        tag + " pressure and tension");
+    Check(breaths.Dry.Length == 3 * CryBreathing.Cycle && breaths.Dry.All(x => float.IsFinite(x) &&
+        Math.Abs(x) < 0.13001), tag + " bounded cycles");
+    foreach (var breath in breaths.Dry.Chunk(CryBreathing.Cycle))
+    {
+        double[] levels = breath.Take(CryBreathing.Exhale).Chunk(rateV8 / 20)
+            .Select(b => Math.Sqrt(b.Average(x => (double)x * x))).ToArray();
+        double loud = levels.Max();
+        Check(loud > 0.01 && Array.IndexOf(levels, loud) < 3 && levels[0] > loud * 0.6 &&
+            levels[10] < loud * 0.4 && levels[18] < loud * 0.05 &&
+            levels.Skip(19).Max() < loud * 0.015, tag + " early peak and gentle release");
+        Check(breath.Skip(CryBreathing.Exhale).Max(Math.Abs) < 1e-5, tag + " quiet refill");
+    }
+}
+foreach (double kg in new[] { 2.5, 4.5 })
+    Check(FirstCry.RenderBreaths(true, 1, kg).Dry.All(float.IsFinite), "breath range " + kg);
+Reject(() => FirstCry.RenderBreaths(count: 0), "reject empty breath sequence");
+Reject(() => FirstCry.RenderBreaths(weightKg: double.NaN), "reject invalid mass");

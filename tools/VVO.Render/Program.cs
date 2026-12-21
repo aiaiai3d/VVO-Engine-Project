@@ -187,4 +187,11 @@ if (acousticsComparison.Count > 0)
     { order = acousticsOrder, clipSeconds = 2, gapSeconds = 0.5, normalization = "individual peak normalization, not loudness matched" },
         new JsonSerializerOptions { WriteIndented = true }));
 }
+if (args.Length == 1)
+{
+    FoldExperiment.Export(directory);
+    CryExperiment.Export(directory);
+    MouthExperiment.Export(directory);
+    BreathExperiment.Export(directory);
+}
 return 0;

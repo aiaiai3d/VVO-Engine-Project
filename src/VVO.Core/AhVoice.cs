@@ -101,33 +101,55 @@ namespace VVO.Core
         }
     }
 
-    /// <summary>24 one-sample cylindrical sections, pressure traveling waves, 17.15 cm at 48 kHz.</summary>
+    /// <summary>One-sample cylindrical sections, default 24, pressure traveling waves, 17.15 cm at 48 kHz.</summary>
     public sealed class FixedTract
     {
-        private double[] right = new double[24], left = new double[24];
-        private double[] nextRight = new double[24], nextLeft = new double[24];
-        private readonly double[] reflection = new double[23];
-        private readonly double glottis, lips, loss, lipArea;
+        private double[] right, left;
+        private double[] nextRight, nextLeft;
+        private readonly double[] reflection;
+        private readonly double glottis, loss;
+        private double lips, lipArea;
+        private double cheekLoad, elasticPressure;
         private readonly double wallMix, lipMemory;
-        private readonly double[] priorWallRight = new double[24], priorWallLeft = new double[24];
+        private readonly double[] priorWallRight, priorWallLeft;
         private double lipState;
         public double InputImpedance { get; }
         public double IncomingPressure => left[0];
-        public FixedTract(AhSettings settings)
+        public FixedTract(AhSettings settings) : this(settings, null) { }
+        internal FixedTract(AhSettings settings, double[]? customAreas)
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             settings.Validate();
-            for (int i = 0; i < 23; i++)
-                reflection[i] = (settings.AreasCm2[i] - settings.AreasCm2[i + 1]) /
-                    (settings.AreasCm2[i] + settings.AreasCm2[i + 1]);
+            var areas = customAreas ?? settings.AreasCm2;
+            int n = areas.Length;
+            if (n < 2 || n > 48) throw new ArgumentOutOfRangeException(nameof(customAreas));
+            foreach (double area in areas) AhSettings.Range(area, 0.1, 10, nameof(customAreas));
+            right = new double[n]; left = new double[n];
+            nextRight = new double[n]; nextLeft = new double[n];
+            priorWallRight = new double[n]; priorWallLeft = new double[n];
+            reflection = new double[n - 1];
+            for (int i = 0; i < n - 1; i++)
+                reflection[i] = (areas[i] - areas[i + 1]) /
+                    (areas[i] + areas[i + 1]);
             glottis = settings.GlottalReflection;
             lips = settings.LipReflection;
             loss = settings.PropagationGain;
-            lipArea = settings.AreasCm2[23];
+            lipArea = areas[n - 1];
             wallMix = settings.Acoustics?.WallMix ?? 0;
             lipMemory = settings.Acoustics?.LipMemory ?? 0;
-            InputImpedance = PressureGlottis.AirDensity * AhSettings.SoundSpeedMetresPerSecond / (settings.AreasCm2[0] * 1e-4);
+            InputImpedance = PressureGlottis.AirDensity * AhSettings.SoundSpeedMetresPerSecond / (areas[0] * 1e-4);
         }
+        // The inlet stays fixed. Preserve traveling waves while changing the oral sections.
+        internal void UpdateMouth(double[] areas, double lipReflection, bool compliant)
+        {
+            for (int i = 3; i < reflection.Length; i++)
+                reflection[i] = (areas[i] - areas[i + 1]) / (areas[i] + areas[i + 1]);
+            lipArea = areas[reflection.Length];
+            lips = lipReflection;
+            cheekLoad = compliant ? PressureGlottis.AirDensity * AhSettings.SoundSpeedMetresPerSecond /
+                ((areas[7] + areas[8]) * 1e-4) : 0;
+        }
+
         public double Tick(double excitation)
         {
             if (double.IsNaN(excitation) || double.IsInfinity(excitation))
@@ -150,22 +172,32 @@ namespace VVO.Core
             // Relative lip volume flow; absolute air pressure/flow calibration is not implemented.
             // Reflected and transmitted volume flow share the same boundary state.
             // Zero memory retains the original arithmetic and exact legacy samples.
-            double output = lipArea * (1 - lips) * right[23];
+            double output = lipArea * (1 - lips) * right[reflection.Length];
             nextRight[0] = outgoingPressure;
-            nextLeft[23] = lips * right[23];
+            nextLeft[reflection.Length] = lips * right[reflection.Length];
             if (lipMemory != 0)
             {
-                lipState = (1 - lipMemory) * right[23] + lipMemory * lipState;
-                nextLeft[23] = lips * lipState;
-                output = lipArea * (right[23] - nextLeft[23]);
+                lipState = (1 - lipMemory) * right[reflection.Length] + lipMemory * lipState;
+                nextLeft[reflection.Length] = lips * lipState;
+                output = lipArea * (right[reflection.Length] - nextLeft[reflection.Length]);
             }
-            for (int i = 0; i < 23; i++)
+            for (int i = 0; i < reflection.Length; i++)
             {
                 double r = reflection[i];
                 nextLeft[i] = r * right[i] + (1 - r) * left[i + 1];
                 nextRight[i + 1] = (1 + r) * right[i] - r * left[i + 1];
             }
-            for (int i = 0; i < 24; i++)
+            if (cheekLoad > 0)
+            {
+                // Shunt at junction 7: p = R*q + V/C, dV/dt = q. Backward Euler.
+                const double resistance = 4e7, stepOverCompliance = 1.0 / (AhSettings.SampleRate * 2e-11);
+                double rigidPressure = right[7] + nextLeft[7];
+                double q = (rigidPressure - elasticPressure) / (resistance + stepOverCompliance + cheekLoad);
+                elasticPressure += stepOverCompliance * q;
+                nextLeft[7] -= cheekLoad * q;
+                nextRight[8] -= cheekLoad * q;
+            }
+            for (int i = 0; i < right.Length; i++)
             {
                 if (wallMix != 0)
                 {
