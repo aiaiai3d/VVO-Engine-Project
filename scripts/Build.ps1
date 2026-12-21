@@ -1,5 +1,9 @@
+param([string]$AudioOutputDirectory = 'artifacts/audio')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if (-not [System.IO.Path]::IsPathRooted($AudioOutputDirectory)) {
+    $AudioOutputDirectory = Join-Path $root $AudioOutputDirectory
+}
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
@@ -12,7 +16,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
     & dotnet 'tests/VVO.Checks/bin/Release/net11.0/VVO.Checks.dll'
     if ($LASTEXITCODE -ne 0) { throw 'Audio infrastructure checks failed.' }
-    & dotnet 'tools/VVO.Render/bin/Release/net11.0/VVO.Render.dll' (Join-Path $root 'artifacts/audio')
+    & dotnet 'tools/VVO.Render/bin/Release/net11.0/VVO.Render.dll' $AudioOutputDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Diagnostic rendering failed.' }
     $plugins = Join-Path $root 'Unity/VVO.Unity/Assets/Plugins'
     New-Item -ItemType Directory -Force -Path $plugins | Out-Null

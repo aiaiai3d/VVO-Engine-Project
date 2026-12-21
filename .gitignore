@@ -12,3 +12,5 @@ Unity/VVO.Unity/*.csproj
 Unity/VVO.Unity/*.sln*
 Unity/VVO.Unity/Assets/Plugins/VVO.Core.dll
 Unity/VVO.Unity/Assets/Plugins/VVO.Core.pdb
+Unity/VVO.Unity/Assets/Editor/VVO_TemporaryPreview*.wav
+Unity/VVO.Unity/Assets/Editor/VVO_TemporaryPreview*.wav.meta
